@@ -69,6 +69,21 @@ analysis = Analysis(
     noarchive=False,
 )
 
+# PyInstaller collects these from the build host, but they belong to the
+# runtime system's graphics/font/C++ ABI stack. Older copies bundled by an
+# Ubuntu 22.04 runner break newer desktops (CXXABI_1.3.15 for DRI drivers,
+# fontconfig's xsi:nil rules, GBM/KMS), so let the host provide them instead.
+HOST_LIBRARIES = {
+    "libfontconfig.so.1",
+    "libfreetype.so.6",
+    "libgbm.so.1",
+    "libgcc_s.so.1",
+    "libstdc++.so.6",
+}
+analysis.binaries = [
+    binary for binary in analysis.binaries if Path(binary[0]).name not in HOST_LIBRARIES
+]
+
 pyz = PYZ(analysis.pure)
 
 exe = EXE(

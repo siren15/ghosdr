@@ -21,6 +21,15 @@ uv run --group packaging pyinstaller "$ROOT/packaging/ghosdr.spec" \
     --noconfirm \
     --clean
 
+# These must come from the runtime host: bundling the build host's copies
+# breaks graphics drivers, fontconfig and libva on newer distributions.
+for library in libfontconfig.so.1 libfreetype.so.6 libgbm.so.1 libgcc_s.so.1 libstdc++.so.6; do
+    if find "$PYI_DIST/ghosdr" -name "$library" -print -quit | grep -q .; then
+        echo "error: $library must not be bundled in the AppImage" >&2
+        exit 1
+    fi
+done
+
 cp -a "$PYI_DIST/ghosdr/." "$APPDIR/usr/share/ghosdr/"
 cp "$ROOT/packaging/ghosdr.desktop" "$APPDIR/ghosdr.desktop"
 cp "$ROOT/packaging/ghosdr.desktop" "$APPDIR/usr/share/applications/ghosdr.desktop"
