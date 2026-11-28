@@ -24,6 +24,7 @@ jobs:
         with:
           python-version: "3.14"
           enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y rtl-sdr
       - run: uv sync --all-groups
       - run: uv run ruff check .
       - run: uv run pytest -q
