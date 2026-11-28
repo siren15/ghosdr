@@ -1,0 +1,102 @@
+"""PyInstaller spec shared by the Linux AppImage and Windows portable builds."""
+
+import os
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all, copy_metadata
+
+ROOT = Path(SPECPATH).resolve().parent
+SRC = ROOT / "src"
+ASSETS = SRC / "ghosdr"
+WINDOWS = os.name == "nt"
+
+datas = []
+binaries = []
+hiddenimports = []
+
+# Packages with static files or dynamic imports that PyInstaller cannot infer
+# reliably from the entry point. PySide6 is deliberately included on both
+# platforms so pywebview uses the bundled Qt backend instead of WebView2.
+packages = [
+    "fastapi",
+    "nicegui",
+    "plotly",
+    "pymodes",
+    "PySide6",
+    "qtpy",
+    "rtlsdr",
+    "skyfield",
+    "socketio",
+    "sounddevice",
+    "starlette",
+    "truststore",
+    "uvicorn",
+    "webview",
+]
+if WINDOWS:
+    packages.append("pyrtlsdrlib")
+
+for package in packages:
+    package_datas, package_binaries, package_hiddenimports = collect_all(package)
+    datas.extend(package_datas)
+    binaries.extend(package_binaries)
+    hiddenimports.extend(package_hiddenimports)
+
+# Several runtime packages call importlib.metadata.version() at import time.
+for distribution in ["nicegui", "plotly", "pyModeS", "pyrtlsdr", "pywebview"]:
+    datas.extend(copy_metadata(distribution))
+if WINDOWS:
+    datas.extend(copy_metadata("pyrtlsdrlib"))
+
+# NiceGUI custom components read these files with Path(__file__).parent.
+for asset in sorted(ASSETS.glob("*")):
+    if asset.suffix in {".css", ".js"}:
+        datas.append((str(asset), "ghosdr"))
+
+icon = ROOT / "packaging" / "ghosdr.ico"
+icon_arg = str(icon) if icon.is_file() else None
+
+analysis = Analysis(
+    [str(ROOT / "packaging" / "entry.py")],
+    pathex=[str(SRC), str(ROOT / "packaging")],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "IPython", "jupyter"],
+    noarchive=False,
+)
+
+pyz = PYZ(analysis.pure)
+
+exe = EXE(
+    pyz,
+    analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="ghosdr",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    icon=icon_arg,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+
+coll = COLLECT(
+    exe,
+    analysis.binaries,
+    analysis.zipfiles,
+    analysis.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="ghosdr",
+)

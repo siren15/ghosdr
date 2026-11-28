@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ghosdr
+GenericName=RTL-SDR Dashboard
+Comment=AM/FM radio, spectrum, waterfall, satellites, and aircraft signals
+Exec=ghosdr
+Icon=ghosdr
+Categories=Utility;HamRadio;
+Terminal=false
