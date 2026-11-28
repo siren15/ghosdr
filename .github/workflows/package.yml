@@ -45,6 +45,7 @@ jobs:
             libice6 \
             libopengl0 \
             librtlsdr0 \
+            rtl-sdr \
             libsm6 \
             libusb-1.0-0 \
             libx11-6 \
