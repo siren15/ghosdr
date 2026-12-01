@@ -31,13 +31,18 @@ class SampleStream:
         self._failed = False
         self._error: Exception | None = None
         self._tune_lock = asyncio.Lock()
+        # librtlsdr/libusb are not safe to call concurrently from multiple
+        # threads. The reader, tuner, gain setter and close all share this lock.
+        self._device_lock = threading.RLock()
         self._listeners: set[Callable[[np.ndarray], None]] = set()
-        sdr.sample_rate = SAMPLE_RATE
-        # Cache device properties so UI timers cannot query an unplugged dongle.
-        self._sample_rate = float(sdr.sample_rate)
-        self._center_freq = float(sdr.center_freq)
-        self._gain: float | str = getattr(sdr, "gain", "auto")
-        self._gain_values = tuple(getattr(sdr, "gain_values", ()) or ())
+        with self._device_lock:
+            sdr.sample_rate = SAMPLE_RATE
+            # Cache device properties so UI timers cannot query an unplugged
+            # dongle.
+            self._sample_rate = float(sdr.sample_rate)
+            self._center_freq = float(sdr.center_freq)
+            self._gain: float | str = getattr(sdr, "gain", "auto")
+            self._gain_values = tuple(getattr(sdr, "gain_values", ()) or ())
 
     @property
     def sample_rate(self) -> float:
@@ -72,8 +77,21 @@ class SampleStream:
         return self._gain_values
 
     async def set_gain(self, gain: float | str) -> None:
-        await asyncio.to_thread(setattr, self._sdr, "gain", gain)
-        self._gain = gain
+        if self._closed or self._failed:
+            return
+        async with self._tune_lock:
+            if self._closed or self._failed:
+                return
+            try:
+                await asyncio.to_thread(self._set_gain, gain)
+            except Exception as error:
+                self._fail(error)
+                raise
+            self._gain = gain
+
+    def _set_gain(self, gain: float | str) -> None:
+        with self._device_lock:
+            self._sdr.gain = gain
 
     def add_listener(self, listener: Callable[[np.ndarray], None]) -> None:
         """Register a callback for every IQ block."""
@@ -110,14 +128,16 @@ class SampleStream:
             if self._closed or self._failed:
                 return
             try:
-                await asyncio.to_thread(
-                    setattr, self._sdr, "center_freq", frequency_hz
-                )
+                await asyncio.to_thread(self._set_center_freq, frequency_hz)
             except Exception as error:
                 self._fail(error)
                 raise
             self._center_freq = float(frequency_hz)
             self._latest = None
+
+    def _set_center_freq(self, frequency_hz: int) -> None:
+        with self._device_lock:
+            self._sdr.center_freq = frequency_hz
 
     async def stop(self) -> None:
         if self._closed:
@@ -126,9 +146,13 @@ class SampleStream:
         try:
             async with self._tune_lock:
                 await self._pause()
-                await asyncio.to_thread(self._sdr.close)
+                await asyncio.to_thread(self._close)
         except Exception:
             _LOGGER.debug("Error while closing RTL-SDR", exc_info=True)
+
+    def _close(self) -> None:
+        with self._device_lock:
+            self._sdr.close()
 
     async def _pause(self) -> None:
         if self._thread is None:
@@ -146,6 +170,10 @@ class SampleStream:
         self._failed = True
         self._error = error
         self._latest = None
+        # A failed native call may already have closed the device (pyrtlsdr
+        # does that on a negative tune result). Stop the reader immediately so
+        # it cannot keep reading freed memory.
+        self._stop_event.set()
         if self.on_error is not None:
             try:
                 self.on_error(error)
@@ -155,7 +183,10 @@ class SampleStream:
     def _read(self) -> None:
         while not self._stop_event.is_set():
             try:
-                block = self._sdr.read_samples(self._block_size)
+                with self._device_lock:
+                    if self._stop_event.is_set():
+                        return
+                    block = self._sdr.read_samples(self._block_size)
             except Exception as error:  # noqa: BLE001 - unplug surfaces here
                 if not self._closed and not self._stop_event.is_set():
                     self._fail(error)

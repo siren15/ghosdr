@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
@@ -17,6 +19,56 @@ class FakeSdr:
 
     def close(self) -> None:
         pass
+
+
+class SerializedSdr(FakeSdr):
+    """Fake dongle that records whether native calls from threads overlap."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._active = 0
+        self._center_freq = 0
+        self.overlapped = False
+        self.read_started = threading.Event()
+
+    def _enter(self) -> None:
+        with self._guard:
+            self._active += 1
+            if self._active > 1:
+                self.overlapped = True
+
+    def _leave(self) -> None:
+        with self._guard:
+            self._active -= 1
+
+    @property
+    def center_freq(self) -> int:
+        return self._center_freq
+
+    @center_freq.setter
+    def center_freq(self, value: int) -> None:
+        self._enter()
+        try:
+            time.sleep(0.01)
+            self._center_freq = int(value)
+        finally:
+            self._leave()
+
+    def read_samples(self, block_size: int) -> np.ndarray:
+        self._enter()
+        try:
+            self.read_started.set()
+            time.sleep(0.03)
+            return np.zeros(block_size, dtype=np.complex64)
+        finally:
+            self._leave()
+
+    def close(self) -> None:
+        self._enter()
+        try:
+            time.sleep(0.01)
+        finally:
+            self._leave()
 
 
 def test_sample_stream() -> None:
@@ -107,6 +159,21 @@ def test_read_failure_notifies_owner() -> None:
     assert isinstance(stream.error, OSError)
     assert errors
     assert stream.latest is None
+
+
+def test_native_device_calls_are_serialized() -> None:
+    sdr = SerializedSdr()
+
+    async def run() -> None:
+        stream = SampleStream(sdr, block_size=16)
+        await stream.start()
+        await asyncio.to_thread(sdr.read_started.wait, 1.0)
+        await stream.tune(1_091_000_000)
+        await stream.stop()
+
+    asyncio.run(run())
+    assert sdr.overlapped is False
+    assert sdr.center_freq == 1_091_000_000
 
 
 def test_tune_updates_cached_center_frequency() -> None:

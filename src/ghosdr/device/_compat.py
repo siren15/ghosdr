@@ -25,6 +25,42 @@ _DRIVER_NAME = re.compile(
     r"(?:^|/)(?:librtlsdr|rtlsdr)\.(?:so(?:\.\d+)*|dll|dylib)$"
 )
 
+# Enough of libusb's ABI to reject an unrelated file before librtlsdr links to it.
+_REQUIRED_LIBUSB_SYMBOLS = (
+    "libusb_init",
+    "libusb_exit",
+    "libusb_control_transfer",
+    "libusb_bulk_transfer",
+)
+
+
+def _preload_libusb() -> None:
+    """Load a chosen host libusb before librtlsdr resolves its dependency.
+
+    The AppImage normally uses its bundled libusb. Setting
+    ``GHOSDR_LIBUSB_LIBRARY`` to a host libusb is a diagnostic/workaround for
+    native crashes: loading it into the global namespace first makes the
+    dynamic loader reuse it for librtlsdr's ``libusb-1.0.so.0`` dependency.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    path = os.environ.get("GHOSDR_LIBUSB_LIBRARY")
+    if not path:
+        return
+    try:
+        library = ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+    except OSError as error:
+        raise RuntimeError(f"cannot load libusb from {path}: {error}") from error
+    missing = [
+        symbol
+        for symbol in _REQUIRED_LIBUSB_SYMBOLS
+        if not hasattr(library, symbol)
+    ]
+    if missing:
+        raise RuntimeError(
+            f"{path} is not a usable libusb; missing symbols: {', '.join(missing)}"
+        )
+
 
 def _driver_candidates() -> list[str]:
     """Paths that should win over pyrtlsdr's host-library discovery."""
@@ -69,6 +105,7 @@ def _load_rtlsdr():
         # pyrtlsdrlib is a Windows-only dependency. Its Linux wheel has not
         # been validated with a dongle, and pyrtlsdr tries its loader first.
         sys.modules["pyrtlsdrlib"] = None
+    _preload_libusb()
 
     class _LoaderCDLL(_CompatCDLL):
         def __init__(
