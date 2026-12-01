@@ -25,6 +25,16 @@ if ($LASTEXITCODE -ne 0) {
 $BuiltApp = Join-Path $PyInstallerDist "ghosdr"
 Copy-Item -Path (Join-Path $BuiltApp "*") -Destination $Stage -Recurse -Force
 
+# pyrtlsdrlib ships the RTL-SDR DLL inside its package. Fail the build if
+# PyInstaller omitted it, rather than shipping a portable app that cannot see
+# a dongle on a machine without a system RTL-SDR install.
+$rtlDll = Get-ChildItem -Path $Stage -Recurse -Filter "librtlsdr_*.dll" -ErrorAction SilentlyContinue |
+    Where-Object Name -like "*_w64_*.dll" |
+    Select-Object -First 1
+if (-not $rtlDll) {
+    throw "PyInstaller did not bundle the 64-bit librtlsdr DLL from pyrtlsdrlib"
+}
+
 @"
 ghosdr portable build
 

@@ -17,7 +17,7 @@ env:
 jobs:
   test:
     name: Lint and test
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -32,7 +32,7 @@ jobs:
   linux:
     name: Linux AppImage
     needs: test
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
       - name: Install Linux runtime libraries
@@ -90,7 +90,7 @@ jobs:
     name: GitHub release
     needs: [linux, windows]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:

@@ -12,17 +12,17 @@ The dashboard opens in its own resizable native window by default, with no fixed
 
 The UI is a Warm stone desktop dashboard in light or dark mode: spectrum and waterfall on the left, tuning/scanning/gain/recordings/audio cards on the right, with Aircraft and Decode as separate panels. The theme button in the top bar switches between light and dark; the choice is saved in `~/.ghosdr/theme.json` and restored on startup. Delete that file, or set `GHOSDR_THEME` to another path, to follow the OS preference again.
 
-Requires an RTL-SDR dongle. Windows uses `pyrtlsdrlib`; Linux uses `librtlsdr`, which detaches the DVB kernel driver itself. Distro builds missing optional pyrtlsdr APIs are handled by no-op shims.
+Requires an RTL-SDR dongle. Windows uses `pyrtlsdrlib`; Linux uses `librtlsdr`, which detaches the DVB kernel driver itself. The Linux AppImage bundles `librtlsdr` and `libusb`, so no distro RTL-SDR package is needed at runtime. Distro builds missing optional pyrtlsdr APIs are handled by no-op shims. Set `GHOSDR_RTLSDR_LIBRARY` to an alternate `librtlsdr` path if you need to override the bundled library.
 
 ## Downloads
 
 CI packages both platforms on `v*` tags and attaches the artifacts to the matching GitHub release:
 
-- **Linux:** `ghosdr-x86_64.AppImage` — an x86-64 AppImage built on Ubuntu 22.04 with Python, PySide6, the Python dependencies, and `librtlsdr`/libusb when available on the build host.
+- **Linux:** `ghosdr-x86_64.AppImage` — an x86-64 AppImage built on Ubuntu 26.04 with Python, PySide6, the Python dependencies, and `librtlsdr`/libusb bundled. Host X11/OpenGL and `libudev` are still provided by the runtime system.
 - **Windows:** `ghosdr-windows-x86_64-portable.zip` — extract the folder and run `ghosdr.exe`. PySide6 is bundled, so there is no WebView2 or Python-installation dependency. Keep `ghosdr.exe` beside `_internal`.
 - `SHA256SUMS` contains checksums for both release artifacts.
 
-AppImages still need the host's basic X11/OpenGL libraries. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
+AppImages still need the host's basic X11/OpenGL libraries and `libudev`. The build image is Ubuntu 26.04 (glibc 2.43), so runtime hosts need glibc 2.43 or newer; older distributions such as Ubuntu 22.04/24.04 are no longer supported. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. `pyrtlsdrlib` remains a Windows-only dependency: its Linux wheel could not be verified with a dongle here, so the bundled system `librtlsdr` is used on Linux instead.
 
 For non-root RTL-SDR access on Linux, install your distro's udev rules (for example, `/etc/udev/rules.d/99-rtl-sdr.rules`):
 

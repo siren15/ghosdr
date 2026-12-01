@@ -12,7 +12,7 @@ APPIMAGETOOL="$TOOL_DIR/appimagetool-x86_64.AppImage"
 OUTPUT="$ROOT/dist/ghosdr-x86_64.AppImage"
 
 rm -rf "$APPDIR" "$PYI_DIST" "$PYI_WORK"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" \
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
     "$APPDIR/usr/share/ghosdr" "$TOOL_DIR" "$(dirname "$OUTPUT")"
 
 uv run --group packaging pyinstaller "$ROOT/packaging/ghosdr.spec" \
@@ -30,26 +30,19 @@ for library in libfontconfig.so.1 libfreetype.so.6 libgbm.so.1 libgcc_s.so.1 lib
     fi
 done
 
+# The spec stages librtlsdr/libusb into _internal so pyrtlsdr can load them
+# without a system RTL-SDR install. Fail loudly if either is missing.
+for library in librtlsdr.so libusb-1.0.so.0; do
+    if [[ ! -f "$PYI_DIST/ghosdr/_internal/$library" ]]; then
+        echo "error: $library was not bundled in the AppImage" >&2
+        exit 1
+    fi
+done
+
 cp -a "$PYI_DIST/ghosdr/." "$APPDIR/usr/share/ghosdr/"
 cp "$ROOT/packaging/ghosdr.desktop" "$APPDIR/ghosdr.desktop"
 cp "$ROOT/packaging/ghosdr.desktop" "$APPDIR/usr/share/applications/ghosdr.desktop"
 cp "$ROOT/packaging/ghosdr.svg" "$APPDIR/ghosdr.svg"
-
-# librtlsdr is system-owned on Linux; copy it when present so the AppImage is
-# usable without separately installing the dongle library. Host udev rules are
-# still required for non-root USB access.
-if command -v ldconfig >/dev/null 2>&1; then
-    for pattern in '^librtlsdr[.]so' '^libusb-1[.]0[.]so'; do
-        library="$(ldconfig -p | awk -v pattern="$pattern" '$1 ~ pattern && !found { print $NF; found = 1 }')"
-        if [[ -n "$library" ]]; then
-            cp -L "$library" "$APPDIR/usr/lib/"
-        else
-            echo "warning: no shared library matched $pattern" >&2
-        fi
-    done
-else
-    echo "warning: ldconfig not available; librtlsdr was not bundled" >&2
-fi
 
 cat > "$APPDIR/usr/bin/ghosdr" <<'EOF'
 #!/bin/sh
@@ -63,7 +56,7 @@ cat > "$APPDIR/AppRun" <<'EOF'
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 export PATH="$HERE/usr/bin:$PATH"
 export PYWEBVIEW_GUI=qt
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$HERE/usr/share/ghosdr/_internal${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec ghosdr "$@"
 EOF
 chmod +x "$APPDIR/AppRun"

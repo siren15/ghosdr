@@ -1,6 +1,7 @@
 """PyInstaller spec shared by the Linux AppImage and Windows portable builds."""
 
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
@@ -35,6 +36,14 @@ packages = [
 ]
 if WINDOWS:
     packages.append("pyrtlsdrlib")
+else:
+    # Bundle librtlsdr and libusb so the AppImage never depends on a host
+    # RTL-SDR install. pyrtlsdrlib stays Windows-only: its Linux build has not
+    # been validated against a dongle.
+    sys.path.insert(0, str(ROOT / "packaging"))
+    from rtlsdr_bundle import collect as collect_rtlsdr
+
+    binaries.extend(collect_rtlsdr(ROOT / "build" / "rtlsdr-bundle"))
 
 for package in packages:
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
@@ -70,8 +79,8 @@ analysis = Analysis(
 )
 
 # PyInstaller collects these from the build host, but they belong to the
-# runtime system's graphics/font/C++ ABI stack. Older copies bundled by an
-# Ubuntu 22.04 runner break newer desktops (CXXABI_1.3.15 for DRI drivers,
+# runtime system's graphics/font/C++ ABI stack. Copies bundled by an older
+# Ubuntu runner break newer desktops (CXXABI_1.3.15 for DRI drivers,
 # fontconfig's xsi:nil rules, GBM/KMS), so let the host provide them instead.
 HOST_LIBRARIES = {
     "libfontconfig.so.1",
