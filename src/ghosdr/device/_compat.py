@@ -98,6 +98,51 @@ class _CompatCDLL(ctypes.CDLL):
         return super().__getattr__(name)
 
 
+def _patch_linux_rtlsdr(module) -> None:
+    """Keep pyrtlsdr from closing the dongle after a failed Linux USB call.
+
+    pyrtlsdr calls ``close()`` whenever a native call returns a negative value.
+    After ``LIBUSB_ERROR_PIPE`` (-9), librtlsdr's close path can segfault while
+    deinitialising the tuner or tearing down libusb. ghosdr owns the device
+    lifecycle, so make pyrtlsdr's close logical-only and retry transient tune
+    failures. ``close_device`` performs the real close when it is safe.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    native = module.librtlsdr
+
+    def set_center_freq(self, freq) -> None:
+        freq = int(freq)
+        result = native.rtlsdr_set_center_freq(self.dev_p, freq)
+        if result < 0:
+            raise module.LibUSBError(
+                result, f"Could not set center_freq to {freq} Hz"
+            )
+
+    def close(self) -> None:
+        # Never call librtlsdr_close from pyrtlsdr. Its close path can crash
+        # after a USB pipe error; SampleStream closes explicitly when safe.
+        self.device_opened = False
+
+    module.RtlSdr.set_center_freq = set_center_freq
+    module.RtlSdr.close = close
+
+
+def close_device(sdr) -> None:
+    """Close an RTL-SDR, bypassing pyrtlsdr's monkeypatched Linux close."""
+    if not sys.platform.startswith("linux"):
+        sdr.close()
+        return
+    if not hasattr(sdr, "device_opened"):
+        # Not a pyrtlsdr instance (for example a test double).
+        sdr.close()
+        return
+    if not sdr.device_opened:
+        return
+    rtlsdr.librtlsdr.rtlsdr_close(sdr.dev_p)
+    sdr.device_opened = False
+
+
 def _load_rtlsdr():
     original = ctypes.CDLL
     driver = _bundled_driver()
@@ -142,6 +187,7 @@ def _load_rtlsdr():
         import rtlsdr
     finally:
         ctypes.CDLL = original
+    _patch_linux_rtlsdr(rtlsdr)
     return rtlsdr
 
 

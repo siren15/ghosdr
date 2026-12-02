@@ -74,3 +74,108 @@ def test_libusb_override_rejects_unrelated_library(monkeypatch):
         pytest.raises(RuntimeError, match="missing symbols"),
     ):
         _compat._preload_libusb()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only workaround"
+)
+def test_tune_failure_does_not_auto_close():
+    class LibUSBError(IOError):
+        def __init__(self, errno, msg=""):
+            self.errno = errno
+            self.msg = msg
+
+    class Native:
+        def __init__(self):
+            self.calls = []
+
+        def rtlsdr_set_center_freq(self, dev_p, freq):
+            self.calls.append((dev_p, freq))
+            return -9
+
+    class RtlSdr:
+        device_opened = True
+
+        def __init__(self):
+            self.dev_p = "device"
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    module = SimpleNamespace(
+        librtlsdr=Native(), RtlSdr=RtlSdr, LibUSBError=LibUSBError
+    )
+    _compat._patch_linux_rtlsdr(module)
+
+    sdr = RtlSdr()
+    with pytest.raises(LibUSBError) as raised:
+        sdr.set_center_freq(100_000_000)
+
+    assert raised.value.errno == -9
+    assert module.librtlsdr.calls == [("device", 100_000_000)]
+    assert sdr.closed is False
+    assert sdr.device_opened is True
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only workaround"
+)
+def test_pyrtlsdr_close_is_logical_only():
+    sdr = _compat.RtlSdr.__new__(_compat.RtlSdr)
+    sdr.device_opened = True
+
+    sdr.close()
+
+    assert sdr.device_opened is False
+
+
+def test_close_device_uses_native_close(monkeypatch):
+    class Native:
+        def __init__(self):
+            self.closed = []
+
+        def rtlsdr_close(self, dev_p):
+            self.closed.append(dev_p)
+
+    sdr = SimpleNamespace(device_opened=True, dev_p="device")
+    module = SimpleNamespace(librtlsdr=Native())
+    monkeypatch.setattr(_compat, "rtlsdr", module)
+
+    _compat.close_device(sdr)
+
+    assert module.librtlsdr.closed == ["device"]
+    assert sdr.device_opened is False
+
+
+def test_close_device_skips_unopened_device(monkeypatch):
+    class Native:
+        def __init__(self):
+            self.calls = 0
+
+        def rtlsdr_close(self, dev_p):
+            self.calls += 1
+
+    sdr = SimpleNamespace(device_opened=False, dev_p="device")
+    module = SimpleNamespace(librtlsdr=Native())
+    monkeypatch.setattr(_compat, "rtlsdr", module)
+
+    _compat.close_device(sdr)
+
+    assert module.librtlsdr.calls == 0
+
+
+def test_close_device_falls_back_for_non_pyrtlsdr(monkeypatch):
+    class Sdr:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    sdr = Sdr()
+    monkeypatch.setattr(_compat, "rtlsdr", SimpleNamespace())
+
+    _compat.close_device(sdr)
+
+    assert sdr.closed is True

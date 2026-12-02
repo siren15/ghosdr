@@ -5,9 +5,12 @@ from collections.abc import Callable
 
 import numpy as np
 
-from ._compat import RtlSdr
+from ._compat import RtlSdr, close_device
 
 SAMPLE_RATE = 2_000_000
+_LIBUSB_ERROR_PIPE = -9
+_TUNE_ATTEMPTS = 3
+_TUNE_RETRY_DELAY = 0.05
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -30,6 +33,7 @@ class SampleStream:
         self._closed = False
         self._failed = False
         self._error: Exception | None = None
+        self._skip_close = False
         self._tune_lock = asyncio.Lock()
         # librtlsdr/libusb are not safe to call concurrently from multiple
         # threads. The reader, tuner, gain setter and close all share this lock.
@@ -127,13 +131,35 @@ class SampleStream:
         async with self._tune_lock:
             if self._closed or self._failed:
                 return
-            try:
-                await asyncio.to_thread(self._set_center_freq, frequency_hz)
-            except Exception as error:
-                self._fail(error)
-                raise
-            self._center_freq = float(frequency_hz)
-            self._latest = None
+            for attempt in range(_TUNE_ATTEMPTS):
+                try:
+                    await asyncio.to_thread(self._set_center_freq, frequency_hz)
+                except Exception as error:
+                    if self._is_retryable_tune_error(error):
+                        if attempt + 1 < _TUNE_ATTEMPTS:
+                            _LOGGER.warning(
+                                "Transient RTL-SDR tune error (%s); retrying",
+                                error,
+                            )
+                            await asyncio.sleep(
+                                _TUNE_RETRY_DELAY * (attempt + 1)
+                            )
+                            if self._closed or self._failed:
+                                return
+                            continue
+                        # librtlsdr's close path can segfault after a pipe
+                        # error, so leave the handle for the process to reap.
+                        self._skip_close = True
+                    self._fail(error)
+                    raise
+                else:
+                    self._center_freq = float(frequency_hz)
+                    self._latest = None
+                    return
+
+    @staticmethod
+    def _is_retryable_tune_error(error: Exception) -> bool:
+        return getattr(error, "errno", None) == _LIBUSB_ERROR_PIPE
 
     def _set_center_freq(self, frequency_hz: int) -> None:
         with self._device_lock:
@@ -146,13 +172,18 @@ class SampleStream:
         try:
             async with self._tune_lock:
                 await self._pause()
-                await asyncio.to_thread(self._close)
+                if self._skip_close:
+                    _LOGGER.warning(
+                        "Skipping native RTL-SDR close after a USB pipe error"
+                    )
+                else:
+                    await asyncio.to_thread(self._close)
         except Exception:
             _LOGGER.debug("Error while closing RTL-SDR", exc_info=True)
 
     def _close(self) -> None:
         with self._device_lock:
-            self._sdr.close()
+            close_device(self._sdr)
 
     async def _pause(self) -> None:
         if self._thread is None:
@@ -170,9 +201,11 @@ class SampleStream:
         self._failed = True
         self._error = error
         self._latest = None
-        # A failed native call may already have closed the device (pyrtlsdr
-        # does that on a negative tune result). Stop the reader immediately so
-        # it cannot keep reading freed memory.
+        if getattr(error, "errno", None) == _LIBUSB_ERROR_PIPE:
+            # pyrtlsdr's close is a no-op on Linux, but avoid our own native
+            # close too: librtlsdr can segfault after a USB pipe error.
+            self._skip_close = True
+        # Stop the reader immediately so it cannot keep using a failed device.
         self._stop_event.set()
         if self.on_error is not None:
             try:

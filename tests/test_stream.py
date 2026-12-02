@@ -4,6 +4,7 @@ import time
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
+import pytest
 
 from ghosdr.device.stream import SampleStream
 
@@ -190,3 +191,84 @@ def test_tune_updates_cached_center_frequency() -> None:
 
     asyncio.run(run())
     assert stream.center_freq == 1_091_000_000
+
+
+class FlakyTuneSdr(FakeSdr):
+    """Tune setter that fails with LIBUSB_ERROR_PIPE a fixed number of times."""
+
+    def __init__(self, failures: int, *, errno: int = -9) -> None:
+        self.failures = failures
+        self.errno = errno
+        self.attempts = 0
+        self.close_calls = 0
+        self._center_freq = 1_090_000_000
+
+    @property
+    def center_freq(self) -> int:
+        return self._center_freq
+
+    @center_freq.setter
+    def center_freq(self, value: int) -> None:
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise OSError(self.errno, "pipe error")
+        self._center_freq = int(value)
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def test_tune_retries_transient_pipe_errors() -> None:
+    sdr = FlakyTuneSdr(failures=2)
+
+    async def run() -> SampleStream:
+        stream = SampleStream(sdr, block_size=16)
+        await stream.tune(1_091_000_000)
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert sdr.attempts == 3
+    assert stream.failed is False
+    assert stream.center_freq == 1_091_000_000
+    assert sdr.close_calls == 1
+
+
+def test_tune_gives_up_and_skips_unsafe_close() -> None:
+    errors: list[Exception] = []
+    sdr = FlakyTuneSdr(failures=99)
+
+    async def run() -> SampleStream:
+        stream = SampleStream(
+            sdr, block_size=16, on_error=errors.append
+        )
+        with pytest.raises(OSError) as raised:
+            await stream.tune(1_091_000_000)
+        assert raised.value.errno == -9
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert sdr.attempts == 3
+    assert stream.failed is True
+    assert errors
+    assert sdr.close_calls == 0
+
+
+def test_tune_does_not_retry_other_errors() -> None:
+    sdr = FlakyTuneSdr(failures=1, errno=-1)
+
+    async def run() -> SampleStream:
+        stream = SampleStream(sdr, block_size=16)
+        with pytest.raises(OSError):
+            await stream.tune(1_091_000_000)
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert sdr.attempts == 1
+    assert stream.failed is True
+    assert sdr.close_calls == 1
