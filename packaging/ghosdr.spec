@@ -93,6 +93,19 @@ analysis.binaries = [
     binary for binary in analysis.binaries if Path(binary[0]).name not in HOST_LIBRARIES
 ]
 
+if WINDOWS:
+    # PySide6 wheels ship QML build leftovers with very deep paths. They are
+    # not used by the QtWebEngineWidgets backend, but they exceed the Windows
+    # MAX_PATH limit when the portable ZIP is extracted into a normal folder.
+    sys.path.insert(0, str(ROOT / "packaging"))
+    from qt_bundle import prune_entries
+
+    before = len(analysis.datas) + len(analysis.binaries)
+    analysis.datas = prune_entries(analysis.datas)
+    analysis.binaries = prune_entries(analysis.binaries)
+    removed = before - (len(analysis.datas) + len(analysis.binaries))
+    print(f"Pruned {removed} unneeded PySide6 files for Windows path limits")
+
 pyz = PYZ(analysis.pure)
 
 exe = EXE(

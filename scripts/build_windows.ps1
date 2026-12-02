@@ -25,6 +25,30 @@ if ($LASTEXITCODE -ne 0) {
 $BuiltApp = Join-Path $PyInstallerDist "ghosdr"
 Copy-Item -Path (Join-Path $BuiltApp "*") -Destination $Stage -Recurse -Force
 
+# Windows Explorer still enforces the classic 260-character MAX_PATH limit when
+# extracting a ZIP. Check archive-relative paths (including the top-level
+# folder) against a budget that leaves room for the user's extraction folder, so
+# a dependency update cannot silently reintroduce the "path too long" failure.
+$MaxRelativePath = 180
+$MaxNameLength = 100
+$StageParent = Split-Path $Stage -Parent
+$tooLong = Get-ChildItem -Path $Stage -Recurse -File | ForEach-Object {
+    $relative = [IO.Path]::GetRelativePath($StageParent, $_.FullName)
+    $names = $relative -split '[\\/]'
+    $longestName = ($names | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+    if ($relative.Length -gt $MaxRelativePath -or $longestName -gt $MaxNameLength) {
+        [PSCustomObject]@{
+            Length = $relative.Length
+            LongestName = $longestName
+            Path = $relative
+        }
+    }
+}
+if ($tooLong) {
+    $tooLong | Sort-Object Length -Descending | Format-Table -AutoSize | Out-String | Write-Host
+    throw "Portable ZIP has paths longer than $MaxRelativePath characters or names longer than $MaxNameLength characters"
+}
+
 # pyrtlsdrlib ships the RTL-SDR DLL inside its package. Fail the build if
 # PyInstaller omitted it, rather than shipping a portable app that cannot see
 # a dongle on a machine without a system RTL-SDR install.
