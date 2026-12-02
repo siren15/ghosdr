@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import threading
 import time
 from unittest.mock import AsyncMock, patch
@@ -272,3 +273,56 @@ def test_tune_does_not_retry_other_errors() -> None:
     assert sdr.attempts == 1
     assert stream.failed is True
     assert sdr.close_calls == 1
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only workaround"
+)
+def test_real_pyrtlsdr_tune_failure_does_not_native_close(monkeypatch) -> None:
+    import rtlsdr.rtlsdr as native_rtlsdr
+
+    from ghosdr.device._compat import RtlSdr
+
+    closed: list[object] = []
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr, "rtlsdr_set_sample_rate", lambda dev_p, rate: 0
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr,
+        "rtlsdr_get_sample_rate",
+        lambda dev_p: 2_000_000,
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr,
+        "rtlsdr_get_center_freq",
+        lambda dev_p: 1_090_000_000,
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr, "rtlsdr_get_tuner_gain", lambda dev_p: 120
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr, "rtlsdr_set_center_freq", lambda dev_p, freq: -9
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr,
+        "rtlsdr_close",
+        lambda dev_p: closed.append(dev_p),
+    )
+
+    sdr = RtlSdr.__new__(RtlSdr)
+    sdr.dev_p = "device"
+    sdr.device_opened = True
+
+    async def run() -> SampleStream:
+        stream = SampleStream(sdr, block_size=16)
+        with pytest.raises(OSError) as raised:
+            await stream.tune(1_091_000_000)
+        assert raised.value.errno == -9
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert stream.failed is True
+    assert closed == []
+    assert sdr.device_opened is True
