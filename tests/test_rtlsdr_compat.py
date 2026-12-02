@@ -100,6 +100,9 @@ def test_tune_failure_does_not_auto_close():
             self.dev_p = "device"
             self.closed = False
 
+        def get_center_freq(self):
+            return 0
+
         def close(self):
             self.closed = True
 
@@ -108,9 +111,12 @@ def test_tune_failure_does_not_auto_close():
     )
     _compat._patch_linux_rtlsdr(module)
 
+    assert RtlSdr.center_freq.fset is RtlSdr.set_center_freq
+    assert RtlSdr.fc.fset is RtlSdr.set_center_freq
+
     sdr = RtlSdr()
     with pytest.raises(LibUSBError) as raised:
-        sdr.set_center_freq(100_000_000)
+        sdr.center_freq = 100_000_000
 
     assert raised.value.errno == -9
     assert module.librtlsdr.calls == [("device", 100_000_000)]
@@ -128,6 +134,36 @@ def test_pyrtlsdr_close_is_logical_only():
     sdr.close()
 
     assert sdr.device_opened is False
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only workaround"
+)
+def test_linux_center_freq_property_avoids_native_close(monkeypatch):
+    import rtlsdr.rtlsdr as native_rtlsdr
+
+    closed = []
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr,
+        "rtlsdr_set_center_freq",
+        lambda dev_p, freq: -9,
+    )
+    monkeypatch.setattr(
+        native_rtlsdr.librtlsdr,
+        "rtlsdr_close",
+        lambda dev_p: closed.append(dev_p),
+    )
+
+    sdr = _compat.RtlSdr.__new__(_compat.RtlSdr)
+    sdr.dev_p = "device"
+    sdr.device_opened = True
+
+    with pytest.raises(OSError) as raised:
+        sdr.center_freq = 100_000_000
+
+    assert raised.value.errno == -9
+    assert closed == []
+    assert sdr.device_opened is True
 
 
 def test_close_device_uses_native_close(monkeypatch):

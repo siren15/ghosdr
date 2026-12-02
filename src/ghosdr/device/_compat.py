@@ -110,12 +110,15 @@ def _patch_linux_rtlsdr(module) -> None:
     if not sys.platform.startswith("linux"):
         return
     native = module.librtlsdr
+    libusb_error = getattr(module, "LibUSBError", None)
+    if libusb_error is None:
+        libusb_error = module.rtlsdr.LibUSBError
 
     def set_center_freq(self, freq) -> None:
         freq = int(freq)
         result = native.rtlsdr_set_center_freq(self.dev_p, freq)
         if result < 0:
-            raise module.LibUSBError(
+            raise libusb_error(
                 result, f"Could not set center_freq to {freq} Hz"
             )
 
@@ -126,6 +129,13 @@ def _patch_linux_rtlsdr(module) -> None:
 
     module.RtlSdr.set_center_freq = set_center_freq
     module.RtlSdr.close = close
+    # ``center_freq`` is a property whose fset was bound when the class was
+    # created, so replacing the method alone does not affect attribute writes.
+    module.RtlSdr.center_freq = module.RtlSdr.fc = property(
+        module.RtlSdr.get_center_freq,
+        set_center_freq,
+        doc="int: Get/Set the center frequency of the device (in Hz)",
+    )
 
 
 def close_device(sdr) -> None:
