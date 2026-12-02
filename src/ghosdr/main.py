@@ -24,6 +24,7 @@ from ghosdr.apt import decode_apt, to_png
 from ghosdr.audio import AudioStreamer
 from ghosdr.bookmarks import BookmarkStore
 from ghosdr.browser_audio import BrowserAudio
+from ghosdr.device import driver
 from ghosdr.device.controller import SDRController
 from ghosdr.device.errors import NoDeviceFound, UnableToConnect
 from ghosdr.device.stream import SAMPLE_RATE, SampleStream
@@ -72,6 +73,7 @@ _status = "Connecting to RTL-SDR..."
 _connect_task: asyncio.Task | None = None
 _device_state = ""
 _device_retry_seconds = 2.0
+_driver_install_running = False
 _shutting_down = False
 _INITIAL_BAND = "ADS-B 1080–1100"
 _band_name = _INITIAL_BAND
@@ -1009,6 +1011,14 @@ def _on_stream_error(stream: SampleStream, error: Exception, lost: asyncio.Event
     lost.set()
 
 
+def _connection_error_is_missing_driver(error: Exception) -> bool:
+    """Check the wrapped ``UnableToConnect`` cause as well as the error itself."""
+    cause = getattr(error, "cause", None)
+    if isinstance(cause, Exception) and driver.is_missing_driver(cause):
+        return True
+    return driver.is_missing_driver(error)
+
+
 async def _connect_once(lost: asyncio.Event) -> None:
     global _stream, _audio, _tracker
     _status = "Connecting to RTL-SDR…"
@@ -1017,7 +1027,16 @@ async def _connect_once(lost: asyncio.Event) -> None:
         stream = SampleStream(sdr, block_size=BLOCK_SIZE)
     except (NoDeviceFound, UnableToConnect, OSError) as error:
         _LOGGER.debug("RTL-SDR not available: %s", error)
-        _set_device_status("waiting", "Waiting for RTL-SDR — plug it in to connect")
+        if _connection_error_is_missing_driver(error):
+            _set_device_status(
+                "driver-missing",
+                "RTL-SDR found — its WinUSB driver is not installed",
+                warn=True,
+            )
+        else:
+            _set_device_status(
+                "waiting", "Waiting for RTL-SDR — plug it in to connect"
+            )
         return
     except Exception as error:
         _LOGGER.warning("Unexpected RTL-SDR connect error: %s", error, exc_info=True)
@@ -1052,6 +1071,37 @@ async def _connect_once(lost: asyncio.Event) -> None:
         # fetch after a disconnect, even if a late UI event re-enabled it.
         _pause_browser_audio_for_reconnect()
         set_listen(True)
+
+
+async def install_usb_driver() -> None:
+    """Run the bundled Windows driver installer, then let the supervisor retry."""
+    global _driver_install_running
+    if _driver_install_running:
+        return
+    _driver_install_running = True
+    try:
+        try:
+            result = await asyncio.to_thread(driver.install_driver)
+        except FileNotFoundError as error:
+            ui.notify(str(error), type="negative", timeout=15000)
+            return
+        except Exception as error:  # noqa: BLE001 - reported to the user
+            ui.notify(
+                f"Could not start the driver installer: {error}",
+                type="negative",
+            )
+            return
+        if result == "silent":
+            ui.notify("Installing the RTL-SDR USB driver…", type="info")
+        else:
+            ui.notify(
+                "In Zadig, select 'Bulk-In, Interface (Interface 0)', keep "
+                "WinUSB, then click Install Driver.",
+                type="info",
+                timeout=15000,
+            )
+    finally:
+        _driver_install_running = False
 
 
 async def _release_stream() -> None:
@@ -2044,11 +2094,25 @@ async def build_ui() -> None:
                         with ui.row().classes("w-full items-center justify-between gap-3"):
                             ui.label("Tuning").classes("panel-title")
                             with ui.row().classes("gap-2 flex-wrap justify-end"):
+                                install_driver_button = ui.button(
+                                    "Install USB driver",
+                                    icon="usb",
+                                    on_click=install_usb_driver,
+                                ).classes("accent-btn")
+                                install_driver_button.tooltip(driver.driver_help())
+                                install_driver_button.set_visibility(False)
                                 status = ui.label(_status).classes("status-pill")
                                 freq_label = ui.label().classes(
                                     "status-pill status-pill--strong"
                                 )
-                        ui.timer(0.5, lambda: status.set_text(_status))
+
+                        def refresh_status() -> None:
+                            status.set_text(_status)
+                            install_driver_button.set_visibility(
+                                _device_state == "driver-missing"
+                            )
+
+                        ui.timer(0.5, refresh_status)
 
                         _tuner = CustomSlider(
                             minimum=_band_min,

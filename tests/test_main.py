@@ -234,6 +234,40 @@ def test_supervisor_retries_until_device_appears() -> None:
     asyncio.run(run())
 
 
+def test_connection_error_detects_missing_driver_in_cause(monkeypatch) -> None:
+    cause = OSError()
+    cause.errno = -5
+    monkeypatch.setattr(
+        main.driver,
+        "is_missing_driver",
+        lambda error: getattr(error, "errno", None) == -5,
+    )
+
+    assert main._connection_error_is_missing_driver(cause) is True
+    assert main._connection_error_is_missing_driver(main.UnableToConnect(0, cause))
+
+
+def test_connect_once_reports_missing_driver() -> None:
+    async def run() -> None:
+        await _cancel_supervisor()
+        cause = OSError()
+        cause.errno = -5
+        with (
+            patch.object(main, "SDRController") as controller,
+            patch.object(main.driver, "is_missing_driver", return_value=True),
+        ):
+            controller.return_value.connect_to_device.side_effect = (
+                main.UnableToConnect(0, cause)
+            )
+            await main._connect_once(asyncio.Event())
+
+        assert main._device_state == "driver-missing"
+        assert "driver" in main._status
+        await _cancel_supervisor()
+
+    asyncio.run(run())
+
+
 def test_stream_error_releases_and_reconnects() -> None:
     async def run() -> None:
         await _cancel_supervisor()

@@ -19,7 +19,7 @@ Requires an RTL-SDR dongle. Windows uses `pyrtlsdrlib`; Linux uses `librtlsdr`, 
 CI packages both platforms on `v*` tags and attaches the artifacts to the matching GitHub release:
 
 - **Linux:** `ghosdr-x86_64.AppImage` — an x86-64 AppImage built on Ubuntu 26.04 with Python, PySide6, the Python dependencies, and `librtlsdr`/libusb bundled. Host X11/OpenGL and `libudev` are still provided by the runtime system.
-- **Windows:** `ghosdr-windows-x86_64-portable.zip` — extract the folder and run `ghosdr.exe`. PySide6 is bundled, so there is no WebView2 or Python-installation dependency. Keep `ghosdr.exe` beside `_internal`.
+- **Windows:** `ghosdr-windows-x86_64-portable.zip` — extract the folder and run `ghosdr.exe`. PySide6 is bundled, so there is no WebView2 or Python-installation dependency. Keep `ghosdr.exe` beside `_internal`. If Windows has not bound a WinUSB driver to the dongle, the app shows an **Install USB driver** button that launches the bundled Zadig; pick `Bulk-In, Interface (Interface 0)` and WinUSB.
 - `SHA256SUMS` contains checksums for both release artifacts.
 
 AppImages still need the host's basic X11/OpenGL libraries and `libudev`. The build image is Ubuntu 26.04 (glibc 2.43), so runtime hosts need glibc 2.43 or newer; older distributions such as Ubuntu 22.04/24.04 are no longer supported. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`. `pyrtlsdrlib` remains a Windows-only dependency: its Linux wheel could not be verified with a dongle here, so the bundled system `librtlsdr` is used on Linux instead.

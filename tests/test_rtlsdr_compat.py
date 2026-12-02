@@ -22,6 +22,9 @@ def test_driver_candidates_prioritise_override_bundle_and_ld_library_path(
         ]
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only discovery path"
+)
 def test_bundled_driver_uses_first_existing_candidate(tmp_path, monkeypatch):
     monkeypatch.delenv("GHOSDR_RTLSDR_LIBRARY", raising=False)
     monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path / "libs"))
@@ -51,6 +54,9 @@ def test_linux_ignores_pyrtlsdrlib():
         assert sys.modules.get("pyrtlsdrlib") is None
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only preload path"
+)
 def test_libusb_override_preloads_into_global_namespace(monkeypatch):
     library = SimpleNamespace(
         libusb_init=1,
@@ -67,6 +73,9 @@ def test_libusb_override_preloads_into_global_namespace(monkeypatch):
     )
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only preload path"
+)
 def test_libusb_override_rejects_unrelated_library(monkeypatch):
     monkeypatch.setenv("GHOSDR_LIBUSB_LIBRARY", "/tmp/not-libusb.so")
     with (
@@ -166,6 +175,9 @@ def test_linux_center_freq_property_avoids_native_close(monkeypatch):
     assert sdr.device_opened is True
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only native close path"
+)
 def test_close_device_uses_native_close(monkeypatch):
     class Native:
         def __init__(self):
@@ -184,6 +196,9 @@ def test_close_device_uses_native_close(monkeypatch):
     assert sdr.device_opened is False
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux-only native close path"
+)
 def test_close_device_skips_unopened_device(monkeypatch):
     class Native:
         def __init__(self):
