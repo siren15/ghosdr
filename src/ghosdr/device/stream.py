@@ -34,6 +34,10 @@ class SampleStream:
         self._failed = False
         self._error: Exception | None = None
         self._skip_close = False
+        # Some USB host controllers reject control transfers while the bulk
+        # reader is active. Once that shows up, pause the reader before each
+        # later tune instead of paying for a guaranteed failed attempt.
+        self._tune_needs_pause = False
         self._tune_lock = asyncio.Lock()
         # librtlsdr/libusb are not safe to call concurrently from multiple
         # threads. The reader, tuner, gain setter and close all share this lock.
@@ -117,13 +121,14 @@ class SampleStream:
         self._thread.start()
 
     async def tune(self, frequency_hz: int) -> None:
-        """Retune without stopping the reader thread.
+        """Retune, pausing the reader only when the host USB stack needs it.
 
         The old pause/reset/restart cycle cost ~100 ms per tune and left a hole
         in the IQ/PCM stream, which made tuning and audio sound stalled. An
         rtl-sdr control write is normally safe while the bulk endpoint is
         streaming. Some USB stacks stall that control transfer, so retry a
-        pipe error once with the reader paused before keeping the device.
+        pipe error once with the reader paused. Once that happens, pause before
+        later tunes so they do not repeat the failed attempt.
         """
         if self._closed or self._failed:
             return
@@ -135,23 +140,18 @@ class SampleStream:
                 return
             paused = False
             last_error: Exception | None = None
+            if self._tune_needs_pause:
+                _LOGGER.debug("Pausing reader before tune after a pipe error")
+                paused = await self._pause_for_tune(None)
+                if self._closed or self._failed:
+                    return
             for attempt in range(_TUNE_ATTEMPTS):
                 if attempt == 1 and not paused:
                     _LOGGER.warning(
                         "RTL-SDR tune stalled while streaming; "
                         "retrying with the reader paused"
                     )
-                    try:
-                        paused = await self._pause()
-                    except Exception as pause_error:
-                        # The pipe error is why we tried to pause. Keep it as
-                        # the device failure so the close path stays safe.
-                        failure = (
-                            last_error if last_error is not None else pause_error
-                        )
-                        self._skip_close = True
-                        self._fail(failure)
-                        raise failure from pause_error
+                    paused = await self._pause_for_tune(last_error)
                     if self._closed or self._failed:
                         return
                 try:
@@ -159,6 +159,7 @@ class SampleStream:
                 except Exception as error:
                     last_error = error
                     if self._is_retryable_tune_error(error):
+                        self._tune_needs_pause = True
                         if attempt + 1 < _TUNE_ATTEMPTS:
                             _LOGGER.warning(
                                 "Transient RTL-SDR tune error (%s); retrying",
@@ -220,6 +221,17 @@ class SampleStream:
             raise RuntimeError("SDR read thread did not stop")
         self._thread = None
         return True
+
+    async def _pause_for_tune(self, last_error: Exception | None) -> bool:
+        try:
+            return await self._pause()
+        except Exception as pause_error:
+            # The pipe error is why we tried to pause. Keep it as the device
+            # failure so the close path stays safe.
+            failure = last_error if last_error is not None else pause_error
+            self._skip_close = True
+            self._fail(failure)
+            raise failure from pause_error
 
     def _fail(self, error: Exception) -> None:
         """Record a device failure once and notify the owner."""

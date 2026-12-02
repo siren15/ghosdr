@@ -278,6 +278,62 @@ def test_tune_pauses_and_restarts_reader_after_pipe_error() -> None:
     assert sdr.attempts == 2
 
 
+class ConcurrencySensitiveTuneSdr(FakeSdr):
+    """Rejects control writes while the reader thread is running."""
+
+    def __init__(self) -> None:
+        self._center_freq = 1_090_000_000
+        self.attempts = 0
+        self.close_calls = 0
+        self.read_started = threading.Event()
+        self.reader_active = None
+
+    @property
+    def center_freq(self) -> int:
+        return self._center_freq
+
+    @center_freq.setter
+    def center_freq(self, value: int) -> None:
+        self.attempts += 1
+        if self.reader_active is not None and self.reader_active():
+            raise OSError(-9, "pipe error")
+        self._center_freq = int(value)
+
+    def read_samples(self, block_size: int) -> np.ndarray:
+        self.read_started.set()
+        time.sleep(0.001)
+        return np.zeros(block_size, dtype=np.complex64)
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def test_tune_pre_pauses_after_first_streaming_pipe_error() -> None:
+    sdr = ConcurrencySensitiveTuneSdr()
+
+    async def run() -> SampleStream:
+        stream = SampleStream(sdr, block_size=16)
+        sdr.reader_active = lambda: stream._thread is not None
+        await stream.start()
+        assert await asyncio.to_thread(sdr.read_started.wait, 1.0)
+
+        await stream.tune(1_091_000_000)
+        assert sdr.attempts == 2
+        assert stream._thread is not None
+
+        await stream.tune(1_092_000_000)
+        assert sdr.attempts == 3
+        assert stream._thread is not None
+        assert stream._thread.is_alive()
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert stream.failed is False
+    assert stream.center_freq == 1_092_000_000
+
+
 def test_persistent_pipe_error_while_streaming_skips_close() -> None:
     errors: list[Exception] = []
     sdr = StreamingTuneSdr(failures=99)
