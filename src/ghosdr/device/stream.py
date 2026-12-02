@@ -121,7 +121,9 @@ class SampleStream:
 
         The old pause/reset/restart cycle cost ~100 ms per tune and left a hole
         in the IQ/PCM stream, which made tuning and audio sound stalled. An
-        rtl-sdr control write is safe while the bulk endpoint is streaming.
+        rtl-sdr control write is normally safe while the bulk endpoint is
+        streaming. Some USB stacks stall that control transfer, so retry a
+        pipe error once with the reader paused before keeping the device.
         """
         if self._closed or self._failed:
             return
@@ -131,10 +133,31 @@ class SampleStream:
         async with self._tune_lock:
             if self._closed or self._failed:
                 return
+            paused = False
+            last_error: Exception | None = None
             for attempt in range(_TUNE_ATTEMPTS):
+                if attempt == 1 and not paused:
+                    _LOGGER.warning(
+                        "RTL-SDR tune stalled while streaming; "
+                        "retrying with the reader paused"
+                    )
+                    try:
+                        paused = await self._pause()
+                    except Exception as pause_error:
+                        # The pipe error is why we tried to pause. Keep it as
+                        # the device failure so the close path stays safe.
+                        failure = (
+                            last_error if last_error is not None else pause_error
+                        )
+                        self._skip_close = True
+                        self._fail(failure)
+                        raise failure from pause_error
+                    if self._closed or self._failed:
+                        return
                 try:
                     await asyncio.to_thread(self._set_center_freq, frequency_hz)
                 except Exception as error:
+                    last_error = error
                     if self._is_retryable_tune_error(error):
                         if attempt + 1 < _TUNE_ATTEMPTS:
                             _LOGGER.warning(
@@ -155,6 +178,8 @@ class SampleStream:
                 else:
                     self._center_freq = float(frequency_hz)
                     self._latest = None
+                    if paused:
+                        await self.start()
                     return
 
     @staticmethod
@@ -185,14 +210,16 @@ class SampleStream:
         with self._device_lock:
             close_device(self._sdr)
 
-    async def _pause(self) -> None:
-        if self._thread is None:
-            return
+    async def _pause(self) -> bool:
+        thread = self._thread
+        if thread is None:
+            return False
         self._stop_event.set()
-        await asyncio.to_thread(self._thread.join, 5.0)
-        if self._thread.is_alive():
+        await asyncio.to_thread(thread.join, 5.0)
+        if thread.is_alive():
             raise RuntimeError("SDR read thread did not stop")
         self._thread = None
+        return True
 
     def _fail(self, error: Exception) -> None:
         """Record a device failure once and notify the owner."""

@@ -236,6 +236,75 @@ def test_tune_retries_transient_pipe_errors() -> None:
     assert sdr.close_calls == 1
 
 
+class StreamingTuneSdr(FlakyTuneSdr):
+    """Flaky tune setter that also records reader thread activity."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__(failures)
+        self.read_calls = 0
+        self.read_started = threading.Event()
+
+    def read_samples(self, block_size: int) -> np.ndarray:
+        self.read_calls += 1
+        self.read_started.set()
+        time.sleep(0.001)
+        return np.zeros(block_size, dtype=np.complex64)
+
+
+def test_tune_pauses_and_restarts_reader_after_pipe_error() -> None:
+    sdr = StreamingTuneSdr(failures=1)
+
+    async def run() -> SampleStream:
+        stream = SampleStream(sdr, block_size=16)
+        await stream.start()
+        assert await asyncio.to_thread(sdr.read_started.wait, 1.0)
+        first_thread = stream._thread
+
+        await stream.tune(1_091_000_000)
+
+        assert stream._thread is not None
+        assert stream._thread is not first_thread
+        assert stream._thread.is_alive()
+        reads_after_tune = sdr.read_calls
+        await asyncio.sleep(0.05)
+        assert sdr.read_calls > reads_after_tune
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert stream.failed is False
+    assert stream.center_freq == 1_091_000_000
+    assert sdr.attempts == 2
+
+
+def test_persistent_pipe_error_while_streaming_skips_close() -> None:
+    errors: list[Exception] = []
+    sdr = StreamingTuneSdr(failures=99)
+
+    async def run() -> SampleStream:
+        stream = SampleStream(
+            sdr, block_size=16, on_error=errors.append
+        )
+        await stream.start()
+        assert await asyncio.to_thread(sdr.read_started.wait, 1.0)
+
+        with pytest.raises(OSError) as raised:
+            await stream.tune(1_091_000_000)
+
+        assert raised.value.errno == -9
+        assert stream._thread is None
+        await stream.stop()
+        return stream
+
+    stream = asyncio.run(run())
+
+    assert sdr.attempts == 3
+    assert stream.failed is True
+    assert errors
+    assert sdr.close_calls == 0
+
+
 def test_tune_gives_up_and_skips_unsafe_close() -> None:
     errors: list[Exception] = []
     sdr = FlakyTuneSdr(failures=99)
