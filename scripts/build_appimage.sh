@@ -21,6 +21,11 @@ uv run --group packaging pyinstaller "$ROOT/packaging/ghosdr.spec" \
     --noconfirm \
     --clean
 
+# The AppImage targets the newest Ubuntu LTS runtime. Libraries bundled from a
+# newer host can require a glibc newer than the target and fail at startup with
+# "version `GLIBC_x.y' not found". Reject such a build instead of shipping it.
+TARGET_GLIBC="${GHOSDR_TARGET_GLIBC:-2.43}"
+
 # These must come from the runtime host: bundling the build host's copies
 # breaks graphics drivers, fontconfig and libva on newer distributions.
 for library in libfontconfig.so.1 libfreetype.so.6 libgbm.so.1 libgcc_s.so.1 libstdc++.so.6; do
@@ -29,6 +34,24 @@ for library in libfontconfig.so.1 libfreetype.so.6 libgbm.so.1 libgcc_s.so.1 lib
         exit 1
     fi
 done
+
+if command -v objdump >/dev/null 2>&1; then
+    newest_glibc="$(
+        find "$PYI_DIST/ghosdr" -type f \( -name '*.so' -o -name '*.so.*' \) -print0 \
+            | xargs -0 -r objdump -T 2>/dev/null \
+            | sed -n 's/.*GLIBC_\([0-9][0-9.]*\).*/\1/p' \
+            | sort -Vu \
+            | tail -n 1
+    )"
+    if [[ -n "$newest_glibc" && "$newest_glibc" != "$TARGET_GLIBC" \
+        && "$(printf '%s\n%s\n' "$TARGET_GLIBC" "$newest_glibc" \
+            | sort -V | tail -n 1)" == "$newest_glibc" ]]; then
+        echo "error: a bundled library requires GLIBC_$newest_glibc," \
+            "newer than target GLIBC_$TARGET_GLIBC" >&2
+        echo "       build on Ubuntu 26.04 or older, or set GHOSDR_TARGET_GLIBC" >&2
+        exit 1
+    fi
+fi
 
 # The spec stages librtlsdr/libusb into _internal so pyrtlsdr can load them
 # without a system RTL-SDR install. Fail loudly if either is missing.
